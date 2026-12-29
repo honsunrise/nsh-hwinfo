@@ -1,0 +1,59 @@
+[package]
+name = "nsh-hwinfo"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "Apache-2.0"
+description = "Cross-platform hardware and target device information module for Native Shell"
+homepage = "https://github.com/honsunrise/nsh-hwinfo"
+repository = "https://github.com/honsunrise/nsh-hwinfo"
+keywords = ["nsh", "nshm", "hardware", "sysinfo", "telemetry"]
+categories = ["hardware-support", "os"]
+readme = "README.md"
+include = [
+  "/src/**",
+  "/tests/**",
+  "/examples/*.md",
+  "/examples/hwinfo-dashboard/*.ts",
+  "/examples/hwinfo-dashboard/*.tsx",
+  "/examples/hwinfo-dashboard/*.json",
+  "/README.md",
+  "/LICENSE-APACHE",
+  "/Cargo.toml",
+  "/nsh.json",
+]
+
+[features]
+default = ["nsh"]
+nsh = ["dep:nsh-core"]
+
+[dependencies]
+nsh-core = { version = "0.11.1", default-features = false, optional = true }
+serde = { version = "1", features = ["derive"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Power",
+  "Win32_System_Registry",
+  "Win32_System_SystemInformation",
+  "Win32_System_WindowsProgramming",
+] }
+
+[dev-dependencies]
+serde_json = "1"
+tempfile = "3"
+
+[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dev-dependencies]
+nsh-core = { version = "0.11.1", features = ["declarations"] }
+nsh-engine = { version = "0.11.1", default-features = false }
+nsh-testing = { version = "0.11.1", features = ["bundle"] }
+
+[lints.rust]
+missing_docs = "warn"
+unsafe_op_in_unsafe_fn = "deny"

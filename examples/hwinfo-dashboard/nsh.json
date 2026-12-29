@@ -1,0 +1,15 @@
+{
+  "name": "nsh-hwinfo-dashboard-example",
+  "id": "dev.nsh.hwinfo.example.dashboard",
+  "version": "1.0.0",
+  "build": 1,
+  "capabilities": {
+    "windows": true,
+    "application": true
+  },
+  "dependencies": {
+    "nsh-hwinfo": {
+      "path": "../.."
+    }
+  }
+}
