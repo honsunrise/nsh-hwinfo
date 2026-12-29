@@ -19,14 +19,17 @@ test("renders responsive all-platform hardware inspector across all sections", a
     timeout: 5000,
   });
   expect(app.texts().some((line) => line.startsWith("Graphics Adapters ("))).toBe(true);
+  const hadVolumesInitially = !app.texts().some((line) => line === "No matching storage volumes reported.");
 
   await app.type("id:filter-input", "__no_match_token__");
   await app.waitFor("text:No matching storage volumes reported.");
   await app.press("Clear");
-  await app.waitUntil(
-    () => !app.texts().some((line) => line === "No matching storage volumes reported."),
-    { timeout: 5000 },
-  );
+  if (hadVolumesInitially) {
+    await app.waitUntil(
+      () => !app.texts().some((line) => line === "No matching storage volumes reported."),
+      { timeout: 5000 },
+    );
+  }
 
   await app.press("Network & Bus");
   await app.waitUntil(() => app.texts().some((line) => line.startsWith("Network Interfaces (")), {

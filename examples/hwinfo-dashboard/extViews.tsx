@@ -207,15 +207,29 @@ export function PlatformExtView(props: { snap: HardwareSnapshot; filter: string 
           <KeyValueRow label="Computer / Edition" value={`${formatOptional(d.computerName)} · ${formatOptional(d.productName)} ${formatOptional(d.displayVersion)}`} />
           <KeyValueRow label="Build / UBR" value={`${formatOptional(d.currentBuild)}.${formatOptional(d.ubr)}`} />
           <KeyValueRow label="Processor (Registry)" value={`${formatOptional(d.cpuNameRegistry)} (${formatMhz(d.cpuMhzRegistry)})`} />
-          <KeyValueRow label="Architecture / Logical" value={`${d.processorArchitecture} · ${d.logicalProcessors} logical`} />
+          <KeyValueRow
+            label="Architecture / Logical"
+            value={`${formatOptional(d.processorArchitecture)} · ${formatOptional(d.logicalProcessors, " logical")}`}
+          />
           <KeyValueRow label="System (Registry)" value={`${formatOptional(d.systemManufacturerRegistry)} ${formatOptional(d.systemProductNameRegistry)}`} />
           <KeyValueRow label="BIOS (Registry)" value={`${formatOptional(d.biosVendorRegistry)} ${formatOptional(d.biosVersionRegistry)} (${formatOptional(d.biosReleaseDateRegistry)})`} />
-          <KeyValueRow label="Uptime" value={formatUptime(Math.floor(d.uptimeMs / 1000))} />
-          <MeterBar
-            percent={d.memoryLoadPercent}
-            label="Win32 Memory Load"
-            valueLabel={`${d.memoryLoadPercent}% (${formatBytes(d.totalPhysBytes - d.availPhysBytes)} / ${formatBytes(d.totalPhysBytes)})`}
+          <KeyValueRow
+            label="Uptime"
+            value={
+              d.uptimeMs !== null && d.uptimeMs !== undefined
+                ? formatUptime(Math.floor(d.uptimeMs / 1000))
+                : "N/A"
+            }
           />
+          {d.memoryLoadPercent !== null && d.memoryLoadPercent !== undefined ? (
+            <MeterBar
+              percent={d.memoryLoadPercent}
+              label="Win32 Memory Load"
+              valueLabel={`${d.memoryLoadPercent}% (${formatBytes(Math.max(0, d.totalPhysBytes - d.availPhysBytes))} / ${formatBytes(d.totalPhysBytes)})`}
+            />
+          ) : (
+            <KeyValueRow label="Win32 Memory Load" value="N/A" />
+          )}
         </SectionCard>
 
         {d.smbios ? (
@@ -233,7 +247,7 @@ export function PlatformExtView(props: { snap: HardwareSnapshot; filter: string 
 
         <SectionCard title={`Logical Drives (${drives.length}) & GDI Adapters (${d.displayAdapters.length})`}>
           {drives.map((dr) => {
-            const used = Math.max(0, dr.totalBytes - dr.freeBytes);
+            const used = Math.max(0, dr.totalBytes - dr.availableBytes);
             return (
               <MeterBar
                 percent={percentOf(used, dr.totalBytes)}

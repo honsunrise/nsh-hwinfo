@@ -113,7 +113,7 @@ pub fn collect_live() -> Option<AndroidExtInfo> {
 #[cfg(target_os = "android")]
 mod android_native {
     use std::collections::BTreeMap;
-    use std::ffi::CString;
+    use std::ffi::{CStr, CString};
     use std::path::Path;
 
     use super::{AndroidExtInfo, from_properties, parse_build_prop};
@@ -137,12 +137,65 @@ mod android_native {
         "ro.build.fingerprint",
     ];
 
+    type PropCallback = unsafe extern "C" fn(
+        cookie: *mut libc::c_void,
+        name: *const libc::c_char,
+        value: *const libc::c_char,
+        serial: u32,
+    );
+
+    type SystemPropertyReadCallbackFn =
+        unsafe extern "C" fn(pi: *const libc::c_void, callback: PropCallback, cookie: *mut libc::c_void);
+
     unsafe extern "C" {
+        fn __system_property_find(name: *const libc::c_char) -> *const libc::c_void;
         fn __system_property_get(name: *const libc::c_char, value: *mut libc::c_char) -> libc::c_int;
+    }
+
+    unsafe extern "C" fn on_property_value(
+        cookie: *mut libc::c_void,
+        _name: *const libc::c_char,
+        value: *const libc::c_char,
+        _serial: u32,
+    ) {
+        if cookie.is_null() || value.is_null() {
+            return;
+        }
+        // SAFETY: `value` is a NUL-terminated C string passed by Bionic; `cookie` points to `&mut Option<String>`.
+        let text = unsafe { CStr::from_ptr(value) }
+            .to_string_lossy()
+            .trim()
+            .to_owned();
+        if !text.is_empty() {
+            let slot = unsafe { &mut *cookie.cast::<Option<String>>() };
+            *slot = Some(text);
+        }
+    }
+
+    fn get_system_property_callback(ckey: &CStr) -> Option<String> {
+        // SAFETY: Looking up optional API 26+ symbol in default dynamic library scope.
+        let sym = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"__system_property_read_callback".as_ptr()) };
+        if sym.is_null() {
+            return None;
+        }
+        // SAFETY: `ckey` is a valid NUL-terminated C string.
+        let pi = unsafe { __system_property_find(ckey.as_ptr()) };
+        if pi.is_null() {
+            return None;
+        }
+        // SAFETY: `sym` resolved to Bionic's `__system_property_read_callback` matching the C signature.
+        let read_cb: SystemPropertyReadCallbackFn = unsafe { std::mem::transmute(sym) };
+        let mut out: Option<String> = None;
+        // SAFETY: `pi` is valid and `out` lives for the entire synchronous callback invocation.
+        unsafe { read_cb(pi, on_property_value, (&mut out as *mut Option<String>).cast()) };
+        out
     }
 
     fn get_system_property(key: &str) -> Option<String> {
         let ckey = CString::new(key).ok()?;
+        if let Some(val) = get_system_property_callback(&ckey) {
+            return Some(val);
+        }
         let mut buf = [0u8; PROP_VALUE_MAX];
         // SAFETY: `ckey` is NUL-terminated and `buf` has `PROP_VALUE_MAX` writable bytes as required by bionic.
         let len = unsafe { __system_property_get(ckey.as_ptr(), buf.as_mut_ptr().cast()) };
@@ -151,7 +204,11 @@ mod android_native {
         }
         let slice_len = (len as usize).min(buf.len());
         let text = String::from_utf8_lossy(&buf[..slice_len]).trim().to_owned();
-        if text.is_empty() { None } else { Some(text) }
+        if text.is_empty() || text.contains("__system_property_read_callback") {
+            None
+        } else {
+            Some(text)
+        }
     }
 
     pub(super) fn collect() -> AndroidExtInfo {

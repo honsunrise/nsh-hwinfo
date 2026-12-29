@@ -139,7 +139,13 @@ pub fn parse_pnp_pci_ids(device_id: &str) -> (Option<u32>, Option<u32>) {
 /// Collects Windows-specific hardware metadata when compiled for Windows; returns `None` elsewhere.
 #[cfg(windows)]
 pub fn collect_live() -> Option<WindowsExtInfo> {
-    Some(win32_native::collect())
+    Some(win32_native::collect_with_drive_flags().0)
+}
+
+/// Collects Windows extension metadata alongside per-drive read-only volume flags (`FILE_READ_ONLY_VOLUME`).
+#[cfg(windows)]
+pub(crate) fn collect_live_with_drive_flags() -> (WindowsExtInfo, std::collections::BTreeMap<String, bool>) {
+    win32_native::collect_with_drive_flags()
 }
 
 /// Returns `None` on non-Windows targets.
@@ -150,6 +156,8 @@ pub fn collect_live() -> Option<WindowsExtInfo> {
 
 #[cfg(windows)]
 mod win32_native {
+    use std::collections::BTreeMap;
+
     use windows_sys::Win32::Foundation::ERROR_SUCCESS;
     use windows_sys::Win32::Graphics::Gdi::{
         DEVMODEW, DISPLAY_DEVICE_ACTIVE, DISPLAY_DEVICE_PRIMARY_DEVICE, DISPLAY_DEVICEW,
@@ -157,6 +165,9 @@ mod win32_native {
     };
     use windows_sys::Win32::Storage::FileSystem::{
         GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
+    };
+    use windows_sys::Win32::System::Diagnostics::Debug::{
+        SEM_FAILCRITICALERRORS, SetThreadErrorMode, THREAD_ERROR_MODE,
     };
     use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
     use windows_sys::Win32::System::Registry::{
@@ -167,9 +178,41 @@ mod win32_native {
         ComputerNameDnsHostname, GetComputerNameExW, GetNativeSystemInfo, GetSystemFirmwareTable,
         GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX, RSMB, SYSTEM_INFO,
     };
+    use windows_sys::Win32::System::SystemServices::FILE_READ_ONLY_VOLUME;
+    use windows_sys::Win32::System::Threading::{ALL_PROCESSOR_GROUPS, GetActiveProcessorCount};
     use windows_sys::Win32::System::WindowsProgramming::{
         DRIVE_CDROM, DRIVE_FIXED, DRIVE_RAMDISK, DRIVE_REMOTE, DRIVE_REMOVABLE,
     };
+
+    struct ThreadErrorModeGuard {
+        prev: THREAD_ERROR_MODE,
+        active: bool,
+    }
+
+    impl ThreadErrorModeGuard {
+        fn suppress_critical_errors() -> Self {
+            let mut prev: THREAD_ERROR_MODE = 0;
+            // SAFETY: Suppresses OS modal "insert disk" popups on empty optical/removable drives
+            // for the current thread only; restored in `Drop`.
+            let ok = unsafe { SetThreadErrorMode(SEM_FAILCRITICALERRORS, &mut prev) };
+            Self {
+                prev,
+                active: ok != 0,
+            }
+        }
+    }
+
+    impl Drop for ThreadErrorModeGuard {
+        fn drop(&mut self) {
+            if self.active {
+                let mut ignored: THREAD_ERROR_MODE = 0;
+                // SAFETY: Restores the previous thread error mode saved in `suppress_critical_errors`.
+                unsafe {
+                    SetThreadErrorMode(self.prev, &mut ignored);
+                }
+            }
+        }
+    }
 
     use super::{WindowsDisplayAdapter, WindowsExtInfo, WindowsLogicalDrive};
     use crate::smbios::{SmbiosData, parse_windows_raw_smbios};
@@ -311,8 +354,10 @@ mod win32_native {
         parse_windows_raw_smbios(&buf)
     }
 
-    fn query_logical_drives() -> Vec<WindowsLogicalDrive> {
+    fn query_logical_drives() -> (Vec<WindowsLogicalDrive>, BTreeMap<String, bool>) {
+        let _err_guard = ThreadErrorModeGuard::suppress_critical_errors();
         let mut drives = Vec::new();
+        let mut read_only_flags = BTreeMap::new();
         // SAFETY: `GetLogicalDrives` takes no arguments.
         let mask = unsafe { GetLogicalDrives() };
         for bit in 0u8..26 {
@@ -354,13 +399,19 @@ mod win32_native {
                 )
             };
 
-            let (volume_label, fs_name, serial_number) = if vol_ok != 0 {
+            let (volume_label, fs_name, serial_number, is_read_only_vol) = if vol_ok != 0 {
                 let lbl = from_wide_slice(&label_buf);
                 let fs = from_wide_slice(&fs_buf);
-                ((!lbl.is_empty()).then_some(lbl), (!fs.is_empty()).then_some(fs), Some(serial))
+                (
+                    (!lbl.is_empty()).then_some(lbl),
+                    (!fs.is_empty()).then_some(fs),
+                    Some(serial),
+                    (fs_flags & FILE_READ_ONLY_VOLUME) != 0,
+                )
             } else {
-                (None, None, None)
+                (None, None, None, false)
             };
+            read_only_flags.insert(root.clone(), is_read_only_vol);
 
             let mut avail: u64 = 0;
             let mut total: u64 = 0;
@@ -384,7 +435,7 @@ mod win32_native {
                 free_bytes: free,
             });
         }
-        drives
+        (drives, read_only_flags)
     }
 
     fn query_display_adapters() -> Vec<WindowsDisplayAdapter> {
@@ -418,7 +469,8 @@ mod win32_native {
                 (
                     (dm.dmPelsWidth > 0).then_some(dm.dmPelsWidth),
                     (dm.dmPelsHeight > 0).then_some(dm.dmPelsHeight),
-                    (dm.dmDisplayFrequency > 0).then_some(dm.dmDisplayFrequency),
+                    // Per Win32 DEVMODEW docs, both 0 and 1 indicate the hardware default frequency.
+                    (dm.dmDisplayFrequency > 1).then_some(dm.dmDisplayFrequency),
                     u16::try_from(dm.dmBitsPerPel).ok().filter(|&v| v > 0),
                 )
             } else {
@@ -439,7 +491,7 @@ mod win32_native {
         adapters
     }
 
-    pub(super) fn collect() -> WindowsExtInfo {
+    pub(super) fn collect_with_drive_flags() -> (WindowsExtInfo, BTreeMap<String, bool>) {
         let mut sys_info = SYSTEM_INFO::default();
         // SAFETY: `sys_info` is a valid writable `SYSTEM_INFO`.
         unsafe { GetNativeSystemInfo(&mut sys_info) };
@@ -456,6 +508,13 @@ mod win32_native {
             }
             .to_owned(),
         );
+        // SAFETY: `GetActiveProcessorCount(ALL_PROCESSOR_GROUPS)` spans all processor groups (>64 logical CPUs).
+        let active_logical = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) };
+        let logical_processors = if active_logical > 0 {
+            active_logical
+        } else {
+            sys_info.dwNumberOfProcessors
+        };
 
         let mut mem_status = MEMORYSTATUSEX {
             dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
@@ -474,8 +533,9 @@ mod win32_native {
         let cpu_key = r"HARDWARE\DESCRIPTION\System\CentralProcessor\0";
         let bios_key = r"HARDWARE\DESCRIPTION\System\BIOS";
         let cv_key = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+        let (logical_drives, drive_read_only_flags) = query_logical_drives();
 
-        WindowsExtInfo {
+        let ext = WindowsExtInfo {
             computer_name: query_computer_name(),
             product_name: reg_read_string(cv_key, "ProductName"),
             display_version: reg_read_string(cv_key, "DisplayVersion")
@@ -485,7 +545,7 @@ mod win32_native {
             processor_architecture,
             page_size_bytes: Some(u64::from(sys_info.dwPageSize)),
             allocation_granularity: Some(u64::from(sys_info.dwAllocationGranularity)),
-            logical_processors: Some(sys_info.dwNumberOfProcessors),
+            logical_processors: Some(logical_processors),
             processor_level: Some(sys_info.wProcessorLevel),
             processor_revision: Some(sys_info.wProcessorRevision),
             cpu_name_registry: reg_read_string(cpu_key, "ProcessorNameString"),
@@ -514,8 +574,9 @@ mod win32_native {
                 .filter(|&s| s != u32::MAX)
                 .map(u64::from),
             smbios: query_smbios(),
-            logical_drives: query_logical_drives(),
+            logical_drives,
             display_adapters: query_display_adapters(),
-        }
+        };
+        (ext, drive_read_only_flags)
     }
 }

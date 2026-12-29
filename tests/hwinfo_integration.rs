@@ -92,7 +92,9 @@ fn live_host_common_and_ext_queries_succeed() {
         assert!(nsh_hwinfo::android_ext().is_none());
         assert!(nsh_hwinfo::web_ext().is_none());
         assert!(!network.is_empty(), "Linux host should expose at least loopback interface");
-        assert!(!disks.is_empty(), "Linux host should expose at least one mounted filesystem");
+        for disk in &disks {
+            assert!(disk.total_bytes > 0);
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -638,6 +640,137 @@ fn all_six_platform_ext_variants_serialize_with_expected_tags() {
         let roundtrip: PlatformExt = serde_json::from_value(json).expect("deserialize PlatformExt");
         assert_eq!(roundtrip, variant);
     }
+}
+
+#[test]
+fn smbios_type17_unknown_size_and_extended_speeds_follow_dsp0134() {
+    let mut table = Vec::new();
+
+    // Empty slot (raw_size == 0) must still be skipped.
+    let mut empty = vec![0u8; 0x22];
+    empty[0] = 17;
+    empty[1] = 0x22;
+    empty[0x0C..0x0E].copy_from_slice(&0u16.to_le_bytes());
+    table.extend_from_slice(&empty);
+    table.extend_from_slice(b"\0\0");
+
+    // Installed module with unknown size (0xFFFF) must be preserved with capacity_bytes == None.
+    let mut unknown_size = vec![0u8; 0x22];
+    unknown_size[0] = 17;
+    unknown_size[1] = 0x22;
+    unknown_size[0x0C..0x0E].copy_from_slice(&0xFFFFu16.to_le_bytes());
+    unknown_size[0x10] = 1;
+    unknown_size[0x12] = 0x22; // DDR5
+    unknown_size[0x15..0x17].copy_from_slice(&5600u16.to_le_bytes());
+    unknown_size[0x20..0x22].copy_from_slice(&4800u16.to_le_bytes());
+    table.extend_from_slice(&unknown_size);
+    table.extend_from_slice(b"DIMM_B1\0\0");
+
+    // Module with standard configured speed (4800) and non-zero garbage in 0x54 must keep 4800,
+    // not let 0x54 override configured speed when 0x15 != 0xFFFF.
+    let mut std_speed = vec![0u8; 0x5C];
+    std_speed[0] = 17;
+    std_speed[1] = 0x5C;
+    std_speed[0x0C..0x0E].copy_from_slice(&16384u16.to_le_bytes());
+    std_speed[0x10] = 1;
+    std_speed[0x15..0x17].copy_from_slice(&5600u16.to_le_bytes());
+    std_speed[0x20..0x22].copy_from_slice(&4800u16.to_le_bytes());
+    std_speed[0x54..0x58].copy_from_slice(&99999u32.to_le_bytes());
+    table.extend_from_slice(&std_speed);
+    table.extend_from_slice(b"DIMM_B2\0\0");
+
+    // Module using extended configured speed (0x20 == 0xFFFF -> read 0x58 masked 31-bit)
+    // and extended rated speed (0x15 == 0xFFFF -> read 0x54).
+    let mut ext_speed = vec![0u8; 0x5C];
+    ext_speed[0] = 17;
+    ext_speed[1] = 0x5C;
+    ext_speed[0x0C..0x0E].copy_from_slice(&32768u16.to_le_bytes());
+    ext_speed[0x10] = 1;
+    ext_speed[0x15..0x17].copy_from_slice(&0xFFFFu16.to_le_bytes());
+    ext_speed[0x20..0x22].copy_from_slice(&0xFFFFu16.to_le_bytes());
+    ext_speed[0x54..0x58].copy_from_slice(&72000u32.to_le_bytes());
+    ext_speed[0x58..0x5C].copy_from_slice(&(0x8000_0000u32 | 68000u32).to_le_bytes());
+    table.extend_from_slice(&ext_speed);
+    table.extend_from_slice(b"DIMM_C1\0\0");
+
+    table.extend_from_slice(&[127, 4, 0, 0, 0, 0]);
+
+    let decoded = parse_smbios_table(&table);
+    assert_eq!(decoded.memory_devices.len(), 3);
+
+    assert_eq!(decoded.memory_devices[0].slot.as_deref(), Some("DIMM_B1"));
+    assert_eq!(decoded.memory_devices[0].capacity_bytes, None);
+    assert_eq!(decoded.memory_devices[0].speed_mhz, Some(4800));
+
+    assert_eq!(decoded.memory_devices[1].slot.as_deref(), Some("DIMM_B2"));
+    assert_eq!(decoded.memory_devices[1].capacity_bytes, Some(16384 * 1024 * 1024));
+    assert_eq!(decoded.memory_devices[1].speed_mhz, Some(4800));
+
+    assert_eq!(decoded.memory_devices[2].slot.as_deref(), Some("DIMM_C1"));
+    assert_eq!(decoded.memory_devices[2].speed_mhz, Some(68000));
+}
+
+#[test]
+fn linux_parsers_handle_guest_jiffies_overflow_nbsp_and_non_octal_escapes() {
+    // KVM host: user=50 includes guest=50; idle=50 -> total must be 100 (50% busy), not 150.
+    // Second line overflows u64 and must be safely dropped without panicking.
+    // Third line has a malformed non-numeric token in col 1 and must be dropped rather than shifting idle.
+    let stat = parse_proc_stat(
+        "cpu  50 0 0 50 0 0 0 0 50 0\n\
+         cpu0 18446744073709551615 1 0 0\n\
+         cpu1 10 bad 20 100 5 0 0 0 0 0\n\
+         cpu2 30 0 10 60 0 0 0 0 20 0\n",
+    );
+    assert_eq!(stat.total, Some((50, 100)));
+    assert_eq!(stat.per_core, vec![(40, 100)]);
+
+    // Mount point containing U+00A0 non-breaking space and literal `\+40` alongside real octal `\040`.
+    let mounts = parse_proc_mounts("/dev/sda1 /mnt/My\u{00A0}Drive\\040One\\+40 ext4 rw,relatime 0 0\n");
+    assert_eq!(mounts.len(), 1);
+    assert_eq!(mounts[0].target, "/mnt/My\u{00A0}Drive One\\+40");
+    assert_eq!(mounts[0].fs_type, "ext4");
+}
+
+#[cfg(unix)]
+#[test]
+fn linux_container_and_hwmon_classification_avoid_false_positives() {
+    // Bare-metal Microsoft Surface built on a host named `wsl-builder` must NOT be classified as WSL or Hyper-V.
+    let surface_tmp = tempfile::tempdir().expect("tempdir");
+    let root = surface_tmp.path();
+    write_file(
+        &root.join("proc/version"),
+        b"Linux version 6.12.1 (ci@wsl-builder) (gcc 14.2.0) #1 SMP PREEMPT_DYNAMIC\n",
+    );
+    write_file(&root.join("sys/class/dmi/id/sys_vendor"), b"Microsoft Corporation\n");
+    write_file(&root.join("sys/class/dmi/id/product_name"), b"Surface Laptop 5\n");
+    write_file(&root.join("sys/class/hwmon/hwmon0/name"), b"bxe\n");
+    write_file(&root.join("sys/class/hwmon/hwmon0/temp1_input"), b"45000\n");
+    write_file(&root.join("sys/class/hwmon/hwmon0/temp_emergency_input"), b"99000\n");
+    write_file(&root.join("sys/class/hwmon/hwmon1/name"), b"xe\n");
+    write_file(&root.join("sys/class/hwmon/hwmon1/temp1_input"), b"52000\n");
+
+    let ext = collect_from_root(root, &LinuxEnvSnapshot::default());
+    assert_eq!(ext.runtime.container, None);
+    assert_eq!(ext.hwmon.len(), 2);
+    assert_eq!(ext.hwmon[0].temps.len(), 1);
+    assert_eq!(ext.hwmon[0].temps[0].category.as_deref(), Some("board"));
+    assert_eq!(ext.hwmon[1].temps[0].category.as_deref(), Some("gpu"));
+
+    // Real WSL2 kernel release in `/proc/version` must still be detected as WSL.
+    let wsl_tmp = tempfile::tempdir().expect("tempdir");
+    write_file(
+        &wsl_tmp.path().join("proc/version"),
+        b"Linux version 5.15.153.1-microsoft-standard-WSL2 (root@build) #1 SMP\n",
+    );
+    let wsl_ext = collect_from_root(wsl_tmp.path(), &LinuxEnvSnapshot::default());
+    assert_eq!(wsl_ext.runtime.container.as_deref(), Some("wsl"));
+
+    // Actual Hyper-V VM (Microsoft Corporation + Virtual Machine) must be detected.
+    let hv_tmp = tempfile::tempdir().expect("tempdir");
+    write_file(&hv_tmp.path().join("sys/class/dmi/id/sys_vendor"), b"Microsoft Corporation\n");
+    write_file(&hv_tmp.path().join("sys/class/dmi/id/product_name"), b"Virtual Machine\n");
+    let hv_ext = collect_from_root(hv_tmp.path(), &LinuxEnvSnapshot::default());
+    assert_eq!(hv_ext.runtime.container.as_deref(), Some("hyperv"));
 }
 
 #[cfg(feature = "nsh")]

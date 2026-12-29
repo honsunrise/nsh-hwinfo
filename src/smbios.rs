@@ -269,14 +269,19 @@ fn parse_type3_chassis(formatted: &[u8], strings: &[String], out: &mut SmbiosDat
 
 fn parse_type17_memory_device(formatted: &[u8], strings: &[String]) -> Option<MemoryModuleInfo> {
     let raw_size = read_u16_le(formatted, 0x0C)?;
-    if raw_size == 0 || raw_size == 0xFFFF {
-        // Empty slot or unknown capacity without installed module.
+    if raw_size == 0 {
+        // Empty slot without an installed module.
         return None;
     }
 
-    let capacity_bytes = if raw_size == 0x7FFF {
+    let capacity_bytes = if raw_size == 0xFFFF {
+        // Installed module whose capacity is unknown per DMTF DSP0134.
+        None
+    } else if raw_size == 0x7FFF {
         let ext_mb = read_u32_le(formatted, 0x1C)? & 0x7FFF_FFFF;
-        u64::from(ext_mb).checked_mul(1024 * 1024)
+        (ext_mb > 0)
+            .then(|| u64::from(ext_mb).checked_mul(1024 * 1024))
+            .flatten()
     } else if (raw_size & 0x8000) != 0 {
         let kb = u64::from(raw_size & 0x7FFF);
         kb.checked_mul(1024)
@@ -292,12 +297,27 @@ fn parse_type17_memory_device(formatted: &[u8], strings: &[String]) -> Option<Me
         .copied()
         .map(|code| memory_type_name(code).to_owned());
 
-    let rated_speed = read_u16_le(formatted, 0x15).filter(|&s| s != 0 && s != 0xFFFF);
-    let configured_speed = read_u16_le(formatted, 0x20).filter(|&s| s != 0 && s != 0xFFFF);
-    let extended_speed = read_u32_le(formatted, 0x54).filter(|&s| s != 0);
-    let speed_mhz = extended_speed
-        .or_else(|| configured_speed.map(u32::from))
-        .or_else(|| rated_speed.map(u32::from));
+    // Per SMBIOS 3.3+ (DSP0134), Extended Speed (0x54) applies only when Speed (0x15) == 0xFFFF,
+    // and Extended Configured Memory Speed (0x58) applies only when Configured Speed (0x20) == 0xFFFF.
+    let raw_rated = read_u16_le(formatted, 0x15);
+    let rated_speed = match raw_rated {
+        Some(0xFFFF) => read_u32_le(formatted, 0x54)
+            .map(|v| v & 0x7FFF_FFFF)
+            .filter(|&s| s != 0),
+        Some(s) if s != 0 => Some(u32::from(s)),
+        _ => None,
+    };
+
+    let raw_configured = read_u16_le(formatted, 0x20);
+    let configured_speed = match raw_configured {
+        Some(0xFFFF) => read_u32_le(formatted, 0x58)
+            .map(|v| v & 0x7FFF_FFFF)
+            .filter(|&s| s != 0),
+        Some(s) if s != 0 => Some(u32::from(s)),
+        _ => None,
+    };
+
+    let speed_mhz = configured_speed.or(rated_speed);
 
     let manufacturer = get_string(formatted, strings, 0x17);
     let part_number = get_string(formatted, strings, 0x1A);

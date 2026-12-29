@@ -251,7 +251,7 @@ function CpuMemTab(props: { snap: HardwareSnapshot; filter: string }) {
         {mem.modules.map((mod) => (
           <View class="rounded-lg border border-border/60 bg-secondary/30 p-2.5 gap-0.5">
             <Text class="text-xs font-medium text-foreground">
-              {`${mod.slot ?? "DIMM"} · ${formatBytes(mod.capacityBytes)} · ${mod.memoryType ?? "RAM"}`}
+              {`${mod.slot ?? "DIMM"} · ${mod.capacityBytes != null ? formatBytes(mod.capacityBytes) : "Unknown"} · ${mod.memoryType ?? "RAM"}`}
             </Text>
             <Text class="text-[11px] text-muted-foreground">
               {`Speed: ${mod.speedMhz ? `${mod.speedMhz} MHz` : "N/A"} · Vendor: ${mod.manufacturer ?? "N/A"} · Part: ${mod.partNumber ?? "N/A"}`}
@@ -532,15 +532,21 @@ function DiagnosticsTab(props: {
   onModeChange: (next: "summary" | "json") => void;
 }) {
   const rawJson = () => JSON.stringify(props.snap, null, 2);
-  const displayPayload = () =>
-    props.mode === "summary"
-      ? buildDiagnosticsSummary(props.snap, props.sampleCount)
-      : rawJson().slice(0, 6000);
+  const displayPayload = () => {
+    if (props.mode === "summary") {
+      return buildDiagnosticsSummary(props.snap, props.sampleCount);
+    }
+    const full = rawJson();
+    if (full.length <= 6000) {
+      return full;
+    }
+    return `${full.slice(0, 6000)}\n... [truncated preview: showing 6,000 of ${full.length} chars]`;
+  };
 
   return (
     <SectionCard
       title="Diagnostics Report"
-      subtitle={`Structured hardware snapshot (${rawJson().length} JSON bytes) for issue reports and support`}
+      subtitle={`Structured hardware snapshot (${rawJson().length} JSON chars) for issue reports and support`}
       badge={`Sample #${props.sampleCount}`}
       badgeTone="accent"
     >

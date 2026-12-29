@@ -345,6 +345,13 @@ mod macos_native {
                         if val.contains("Retina") {
                             disp.scale_factor = Some(2.0);
                         }
+                        if let Some(hz) = parse_hz_from_mode(val) {
+                            disp.refresh_rate_hz = Some(hz);
+                        }
+                    } else if key == "UI Looks like" {
+                        if let Some(hz) = parse_hz_from_mode(val) {
+                            disp.refresh_rate_hz = Some(hz);
+                        }
                     } else if key == "Main Display" && val.eq_ignore_ascii_case("yes") {
                         disp.main_display = true;
                     }
@@ -359,7 +366,7 @@ mod macos_native {
                     "Vendor" => gpu.vendor = Some(val.to_owned()),
                     "Total Number of Cores" => gpu.core_count = val.parse::<u32>().ok(),
                     "Metal Support" => gpu.metal_support = Some(val.to_owned()),
-                    "VRAM (Total)" | "VRAM (Dynamic, Max)" => {
+                    "VRAM (Total)" => {
                         let parts: Vec<&str> = val.split_whitespace().collect();
                         if let Some(num) = parts.first().and_then(|s| s.parse::<u64>().ok()) {
                             let mult = match parts.get(1).copied().unwrap_or("") {
@@ -381,6 +388,23 @@ mod macos_native {
             gpus.push(g);
         }
         (gpus, displays)
+    }
+
+    fn parse_hz_from_mode(val: &str) -> Option<f64> {
+        let after_at = val.split_once('@')?.1.trim_start();
+        let num_end = after_at
+            .find(|c: char| !c.is_ascii_digit() && c != '.')
+            .unwrap_or(after_at.len());
+        let (num_str, rest) = after_at.split_at(num_end);
+        let rest_trimmed = rest.trim_start();
+        if !rest_trimmed
+            .get(..2)
+            .is_some_and(|s| s.eq_ignore_ascii_case("hz"))
+        {
+            return None;
+        }
+        let hz = num_str.parse::<f64>().ok()?;
+        (hz.is_finite() && hz > 0.0).then_some(hz)
     }
 
     pub(super) fn collect() -> MacosExtInfo {

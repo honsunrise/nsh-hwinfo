@@ -32,6 +32,18 @@ pub fn authorize_hwinfo_access(sys: &System, operation: &str) -> Result<(), HwIn
     })
 }
 
+fn sanitize_ios_ext_for_access(sys: &System, ext: &mut IosExtInfo) {
+    if !sys.access.is_unrestricted() && !sys.access.allows_home_dir() {
+        ext.sandbox_home = None;
+    }
+}
+
+fn sanitize_platform_ext_for_access(sys: &System, ext: &mut PlatformExt) {
+    if let PlatformExt::Ios(ios) = ext {
+        sanitize_ios_ext_for_access(sys, ios);
+    }
+}
+
 /// Hardware and target device information module exposed to NSH JS/TSX applications.
 #[module]
 #[derive(Default)]
@@ -109,7 +121,9 @@ impl HwInfo {
     /// Returns the active platform-discriminated native extension payload (`{ platform, data }`).
     pub fn ext(sys: System) -> Result<PlatformExt, JsError> {
         authorize_hwinfo_access(&sys, "ext").map_err(JsError::from)?;
-        Ok(crate::ext())
+        let mut ext = crate::ext();
+        sanitize_platform_ext_for_access(&sys, &mut ext);
+        Ok(ext)
     }
 
     /// Returns Linux-specific native extension telemetry on Linux, or `null` on other platforms.
@@ -133,7 +147,11 @@ impl HwInfo {
     /// Returns iOS-specific native extension telemetry on iOS, or `null` on other platforms.
     pub fn ios_ext(sys: System) -> Result<Option<IosExtInfo>, JsError> {
         authorize_hwinfo_access(&sys, "iosExt").map_err(JsError::from)?;
-        Ok(crate::ios_ext())
+        let mut ext = crate::ios_ext();
+        if let Some(ios) = ext.as_mut() {
+            sanitize_ios_ext_for_access(&sys, ios);
+        }
+        Ok(ext)
     }
 
     /// Returns Android-specific native extension telemetry on Android, or `null` on other platforms.
@@ -151,6 +169,8 @@ impl HwInfo {
     /// Returns a complete combined snapshot containing all common sections and the active platform `ext`.
     pub fn snapshot(sys: System) -> Result<HardwareSnapshot, JsError> {
         authorize_hwinfo_access(&sys, "snapshot").map_err(JsError::from)?;
-        Ok(crate::snapshot())
+        let mut snap = crate::snapshot();
+        sanitize_platform_ext_for_access(&sys, &mut snap.ext);
+        Ok(snap)
     }
 }

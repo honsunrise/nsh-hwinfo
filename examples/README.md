@@ -4,7 +4,7 @@ Standalone cross-platform [Native Shell (NSH)](https://nsh.dev) (`0.11.1`) TSX e
 
 | Example | Features Demonstrated | Capabilities |
 | --- | --- | --- |
-| [`hwinfo-dashboard`](./hwinfo-dashboard) | Responsive desktop sidebar / mobile compact layout (`windowSize`), KPI utilization meters, live search filter, 2s auto-refresh toggle, full `HwInfo.snapshot()` coverage (Overview, CPU & Memory, Storage & GPU, Network & Bus, Power & Sensors), dedicated `Platform Ext` views for all 6 platforms (`linux`, `macos`, `windows`, `ios`, `android`, `web`), and Diagnostics Summary / Raw JSON export | `windows`, `application` |
+| [`hwinfo-dashboard`](./hwinfo-dashboard) | Responsive desktop sidebar / mobile compact layout (`windowSize`), KPI utilization meters, live search filter, 2s auto-refresh toggle, full `HwInfo.snapshot()` coverage (Overview, CPU & Memory, Storage & GPU, Network & Bus, Power & Sensors), dedicated `Platform Ext` views for all 6 platforms (`linux`, `macos`, `windows`, `ios`, `android`, `web`), and Diagnostics Summary / Raw JSON preview | `windows`, `application` |
 
 ## Running the Example
 

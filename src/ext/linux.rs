@@ -498,12 +498,22 @@ pub struct ParsedProcStat {
 
 /// Collects full Linux extension telemetry from the live host root (`/`).
 pub fn collect_live() -> LinuxExtInfo {
+    collect_live_with_meminfo_flag().0
+}
+
+/// Collects full Linux extension telemetry from `/` alongside whether `MemAvailable:` was present
+/// in `/proc/meminfo` (so `snapshot()` reuses the exact same sample without re-reading).
+pub(crate) fn collect_live_with_meminfo_flag() -> (LinuxExtInfo, bool) {
     let env = LinuxEnvSnapshot::from_process_env();
-    collect_from_root(Path::new("/"), &env)
+    collect_from_root_with_meminfo_flag(Path::new("/"), &env)
 }
 
 /// Collects full Linux extension telemetry from an explicit filesystem `root` and environment snapshot.
 pub fn collect_from_root(root: &Path, env: &LinuxEnvSnapshot) -> LinuxExtInfo {
+    collect_from_root_with_meminfo_flag(root, env).0
+}
+
+fn collect_from_root_with_meminfo_flag(root: &Path, env: &LinuxEnvSnapshot) -> (LinuxExtInfo, bool) {
     let dmi = collect_dmi_at(&root.join("sys/class/dmi/id"));
     let os_release = read_text(&root.join("etc/os-release"))
         .or_else(|| read_text(&root.join("usr/lib/os-release")))
@@ -511,9 +521,11 @@ pub fn collect_from_root(root: &Path, env: &LinuxEnvSnapshot) -> LinuxExtInfo {
         .unwrap_or_default();
     let runtime = collect_runtime_at(root, env);
     let cpu = collect_cpu_ext_at(root);
-    let meminfo = read_text(&root.join("proc/meminfo"))
-        .map(|raw| parse_meminfo(&raw))
-        .unwrap_or_default();
+    let meminfo_raw = read_text(&root.join("proc/meminfo"));
+    let has_mem_available = meminfo_raw
+        .as_deref()
+        .is_some_and(|raw| raw.lines().any(|l| l.trim_start().starts_with("MemAvailable:")));
+    let meminfo = meminfo_raw.as_deref().map(parse_meminfo).unwrap_or_default();
     let pci_devices = collect_pci_at(&root.join("sys/bus/pci/devices"));
     let usb_devices = collect_usb_at(&root.join("sys/bus/usb/devices"));
     let drm_cards = collect_drm_at(&root.join("sys/class/drm"));
@@ -523,21 +535,24 @@ pub fn collect_from_root(root: &Path, env: &LinuxEnvSnapshot) -> LinuxExtInfo {
     let block_devices = collect_block_devices_at(&root.join("sys/block"));
     let device_tree = collect_device_tree_at(&root.join("proc/device-tree"));
 
-    LinuxExtInfo {
-        dmi,
-        os_release,
-        runtime,
-        cpu,
-        meminfo,
-        pci_devices,
-        usb_devices,
-        drm_cards,
-        hwmon,
-        thermal_zones,
-        power_supplies,
-        block_devices,
-        device_tree,
-    }
+    (
+        LinuxExtInfo {
+            dmi,
+            os_release,
+            runtime,
+            cpu,
+            meminfo,
+            pci_devices,
+            usb_devices,
+            drm_cards,
+            hwmon,
+            thermal_zones,
+            power_supplies,
+            block_devices,
+            device_tree,
+        },
+        has_mem_available,
+    )
 }
 
 /// Reads DMI/SMBIOS sysfs attributes from `dmi_dir` (typically `/sys/class/dmi/id`).
@@ -685,8 +700,12 @@ fn detect_cgroup_version(root: &Path) -> Option<String> {
 }
 
 fn detect_container_at(root: &Path, env: &LinuxEnvSnapshot, proc_version: Option<&str>) -> Option<String> {
+    let kernel_release = proc_version.and_then(|v| v.split_whitespace().nth(2));
     if env.wsl_distro_name.is_some()
-        || proc_version.is_some_and(|v| v.to_ascii_lowercase().contains("microsoft"))
+        || kernel_release.is_some_and(|rel| {
+            let lower = rel.to_ascii_lowercase();
+            lower.contains("wsl") || lower.contains("microsoft")
+        })
     {
         return Some("wsl".to_owned());
     }
@@ -714,28 +733,30 @@ fn detect_container_at(root: &Path, env: &LinuxEnvSnapshot, proc_version: Option
             return Some("lxc".to_owned());
         }
     }
-    let dmi_vendor = read_trimmed(&root.join("sys/class/dmi/id/sys_vendor"))
-        .or_else(|| read_trimmed(&root.join("sys/class/dmi/id/product_name")));
-    if let Some(vendor) = dmi_vendor {
-        let lower = vendor.to_ascii_lowercase();
-        if lower.contains("qemu") {
-            return Some("qemu".to_owned());
-        }
-        if lower.contains("kvm") {
-            return Some("kvm".to_owned());
-        }
-        if lower.contains("vmware") {
-            return Some("vmware".to_owned());
-        }
-        if lower.contains("virtualbox") || lower.contains("innotek") {
-            return Some("virtualbox".to_owned());
-        }
-        if lower.contains("microsoft corporation") {
-            return Some("hyperv".to_owned());
-        }
-        if lower.contains("xen") {
-            return Some("xen".to_owned());
-        }
+    let sys_vendor = read_trimmed(&root.join("sys/class/dmi/id/sys_vendor"))
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let product_name = read_trimmed(&root.join("sys/class/dmi/id/product_name"))
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let combined = format!("{sys_vendor} {product_name}");
+    if combined.contains("qemu") {
+        return Some("qemu".to_owned());
+    }
+    if combined.contains("kvm") {
+        return Some("kvm".to_owned());
+    }
+    if combined.contains("vmware") {
+        return Some("vmware".to_owned());
+    }
+    if combined.contains("virtualbox") || combined.contains("innotek") {
+        return Some("virtualbox".to_owned());
+    }
+    if sys_vendor.contains("microsoft corporation") && product_name.contains("virtual machine") {
+        return Some("hyperv".to_owned());
+    }
+    if combined.contains("xen") {
+        return Some("xen".to_owned());
     }
     None
 }
@@ -1002,6 +1023,26 @@ pub(crate) fn collect_cpu_caches_at(
     (l1i, l1d, l2, l3)
 }
 
+/// Strictly parses positional `/proc/stat` CPU counters without shifting columns on bad tokens.
+/// Per Linux `proc_stat(5)`, `guest` (col 8) and `guest_nice` (col 9) are already included in
+/// `user` (col 0) and `nice` (col 1), so only the first 8 independent columns form total CPU time.
+fn parse_proc_stat_counters<'a>(parts: impl Iterator<Item = &'a str>) -> Option<(u64, u64)> {
+    let mut cols = [0u64; 8];
+    let mut count = 0usize;
+    for tok in parts.take(8) {
+        let val = tok.parse::<u64>().ok()?;
+        cols[count] = val;
+        count += 1;
+    }
+    if count < 4 {
+        return None;
+    }
+    let idle = cols[3].checked_add(cols[4])?;
+    let total = cols[..count].iter().copied().try_fold(0u64, u64::checked_add)?;
+    let busy = total.saturating_sub(idle);
+    Some((busy, total))
+}
+
 /// Parses `/proc/stat` into total/per-core CPU counters and `btime`.
 pub fn parse_proc_stat(content: &str) -> ParsedProcStat {
     let mut out = ParsedProcStat::default();
@@ -1017,49 +1058,85 @@ pub fn parse_proc_stat(content: &str) -> ParsedProcStat {
         if !tag.starts_with("cpu") {
             continue;
         }
-        let nums: Vec<u64> = parts.filter_map(|s| s.parse::<u64>().ok()).collect();
-        if nums.len() < 4 {
+        let Some(counters) = parse_proc_stat_counters(parts) else {
             continue;
-        }
-        let idle = nums[3].saturating_add(nums.get(4).copied().unwrap_or(0));
-        let total: u64 = nums.iter().copied().sum();
-        let busy = total.saturating_sub(idle);
+        };
         if tag == "cpu" {
-            out.total = Some((busy, total));
+            out.total = Some(counters);
         } else if tag[3..].parse::<u32>().is_ok() {
-            out.per_core.push((busy, total));
+            out.per_core.push(counters);
         }
     }
     out
 }
 
-/// Parses `/proc/mounts` lines with octal path escapes decoded.
-pub fn parse_proc_mounts(content: &str) -> Vec<ParsedProcMount> {
-    let mut mounts = Vec::new();
+/// Parses per-CPU `/proc/stat` counters keyed by explicit logical CPU ID.
+#[cfg(target_os = "linux")]
+pub(crate) fn parse_proc_stat_by_cpu_id(content: &str) -> (Option<(u64, u64)>, BTreeMap<u32, (u64, u64)>) {
+    let mut total_all = None;
+    let mut by_id = BTreeMap::new();
     for line in content.lines() {
         let mut parts = line.split_whitespace();
+        let Some(tag) = parts.next() else {
+            continue;
+        };
+        if !tag.starts_with("cpu") {
+            continue;
+        }
+        let Some(counters) = parse_proc_stat_counters(parts) else {
+            continue;
+        };
+        if tag == "cpu" {
+            total_all = Some(counters);
+        } else if let Ok(cpu_id) = tag[3..].parse::<u32>() {
+            by_id.insert(cpu_id, counters);
+        }
+    }
+    (total_all, by_id)
+}
+
+/// Parses `/proc/mounts` lines with octal path escapes decoded.
+pub fn parse_proc_mounts(content: &str) -> Vec<ParsedProcMount> {
+    parse_proc_mounts_raw(content.as_bytes())
+        .into_iter()
+        .map(|(source, target, fs_type, options)| ParsedProcMount {
+            source: String::from_utf8_lossy(&source).into_owned(),
+            target: String::from_utf8_lossy(&target).into_owned(),
+            fs_type,
+            options,
+        })
+        .collect()
+}
+
+/// Parses `/proc/mounts` preserving raw non-UTF-8 byte paths for `statvfs(2)`.
+pub(crate) fn parse_proc_mounts_raw(content: &[u8]) -> Vec<(Vec<u8>, Vec<u8>, String, String)> {
+    let mut mounts = Vec::new();
+    for line in content.split(|&b| b == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        // `/proc/mounts` separates fields with ASCII spaces/tabs; preserve Unicode whitespace like U+00A0.
+        let mut parts = line.split(|&b| b == b' ' || b == b'\t').filter(|s| !s.is_empty());
         let (Some(source), Some(target), Some(fs_type), Some(options)) =
             (parts.next(), parts.next(), parts.next(), parts.next())
         else {
             continue;
         };
-        mounts.push(ParsedProcMount {
-            source: unescape_proc_mount_field(source),
-            target: unescape_proc_mount_field(target),
-            fs_type: fs_type.to_owned(),
-            options: options.to_owned(),
-        });
+        mounts.push((
+            unescape_proc_mount_bytes(source),
+            unescape_proc_mount_bytes(target),
+            String::from_utf8_lossy(fs_type).into_owned(),
+            String::from_utf8_lossy(options).into_owned(),
+        ));
     }
     mounts
 }
 
-fn unescape_proc_mount_field(raw: &str) -> String {
-    let bytes = raw.as_bytes();
+fn unescape_proc_mount_bytes(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'\\'
             && i + 3 < bytes.len()
+            && bytes[i + 1..i + 4].iter().all(|b| (b'0'..=b'7').contains(b))
             && let Ok(octal) = std::str::from_utf8(&bytes[i + 1..i + 4])
             && let Ok(val) = u8::from_str_radix(octal, 8)
         {
@@ -1070,7 +1147,7 @@ fn unescape_proc_mount_field(raw: &str) -> String {
         out.push(bytes[i]);
         i += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    out
 }
 
 /// Enumerates PCI devices from `pci_dir` (typically `/sys/bus/pci/devices`).
@@ -1238,9 +1315,11 @@ pub fn collect_hwmon_at(hwmon_dir: &Path) -> Vec<LinuxHwmonDevice> {
         let mut fans = Vec::new();
         let mut electrical = Vec::new();
 
+        let is_channel_idx = |idx: &str| !idx.is_empty() && idx.chars().all(|c| c.is_ascii_digit());
+
         for file in &files {
             if let Some(prefix) = file.strip_suffix("_input") {
-                if let Some(idx) = prefix.strip_prefix("temp") {
+                if let Some(idx) = prefix.strip_prefix("temp").filter(|s| is_channel_idx(s)) {
                     if let Some(milli_c) = read_i64(&dir.join(file)) {
                         let label = read_trimmed(&dir.join(format!("temp{idx}_label")))
                             .map(|l| format!("{name} {l}"))
@@ -1256,14 +1335,14 @@ pub fn collect_hwmon_at(hwmon_dir: &Path) -> Vec<LinuxHwmonDevice> {
                             critical_c,
                         });
                     }
-                } else if let Some(idx) = prefix.strip_prefix("fan") {
+                } else if let Some(idx) = prefix.strip_prefix("fan").filter(|s| is_channel_idx(s)) {
                     if let Some(rpm) = read_u32(&dir.join(file)) {
                         let label = read_trimmed(&dir.join(format!("fan{idx}_label")))
                             .map(|l| format!("{name} {l}"))
                             .unwrap_or_else(|| format!("{name} fan{idx}"));
                         fans.push(FanSensorInfo { label, rpm });
                     }
-                } else if let Some(idx) = prefix.strip_prefix("in") {
+                } else if let Some(idx) = prefix.strip_prefix("in").filter(|s| is_channel_idx(s)) {
                     if let Some(milli_v) = read_i64(&dir.join(file)) {
                         let label = read_trimmed(&dir.join(format!("in{idx}_label")))
                             .map(|l| format!("{name} {l}"))
@@ -1275,7 +1354,7 @@ pub fn collect_hwmon_at(hwmon_dir: &Path) -> Vec<LinuxHwmonDevice> {
                             unit: "V".to_owned(),
                         });
                     }
-                } else if let Some(idx) = prefix.strip_prefix("curr") {
+                } else if let Some(idx) = prefix.strip_prefix("curr").filter(|s| is_channel_idx(s)) {
                     if let Some(milli_a) = read_i64(&dir.join(file)) {
                         let label = read_trimmed(&dir.join(format!("curr{idx}_label")))
                             .map(|l| format!("{name} {l}"))
@@ -1287,7 +1366,7 @@ pub fn collect_hwmon_at(hwmon_dir: &Path) -> Vec<LinuxHwmonDevice> {
                             unit: "A".to_owned(),
                         });
                     }
-                } else if let Some(idx) = prefix.strip_prefix("power")
+                } else if let Some(idx) = prefix.strip_prefix("power").filter(|s| is_channel_idx(s))
                     && let Some(micro_w) = read_u64(&dir.join(file))
                 {
                     let label = read_trimmed(&dir.join(format!("power{idx}_label")))
@@ -1301,7 +1380,7 @@ pub fn collect_hwmon_at(hwmon_dir: &Path) -> Vec<LinuxHwmonDevice> {
                     });
                 }
             } else if let Some(prefix) = file.strip_suffix("_average")
-                && let Some(idx) = prefix.strip_prefix("power")
+                && let Some(idx) = prefix.strip_prefix("power").filter(|s| is_channel_idx(s))
                 && !files.iter().any(|f| f == &format!("power{idx}_input"))
                 && let Some(micro_w) = read_u64(&dir.join(file))
             {
@@ -1341,7 +1420,7 @@ fn classify_hwmon_category(name: &str) -> &'static str {
         || lower.contains("nvidia")
         || lower.contains("radeon")
         || lower.contains("i915")
-        || lower.contains("xe")
+        || lower == "xe"
     {
         "gpu"
     } else if lower.contains("nvme") || lower.contains("drivetemp") {
