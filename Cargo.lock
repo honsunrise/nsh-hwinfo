@@ -1732,6 +1732,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "62d75c6c4b2ce8385bdbe2bd2355b3df6a50f75d42b18d460d05c6e094c025b3"
 
 [[package]]
+name = "hwif"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e8f5dad724275f6030c55766a45354cf649f52829a32d52cd146388cd68f355"
+dependencies = [
+ "libc",
+ "nsh-core",
+ "serde",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "hybrid-array"
 version = "0.4.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2615,16 +2627,15 @@ dependencies = [
 
 [[package]]
 name = "nsh-hwinfo"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
- "libc",
+ "hwif",
  "nsh-core",
  "nsh-engine",
  "nsh-testing",
  "serde",
  "serde_json",
  "tempfile",
- "windows-sys 0.61.2",
 ]
 
 [[package]]

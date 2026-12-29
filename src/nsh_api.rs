@@ -5,8 +5,9 @@
 use nsh_core::element::{JsError, System, module};
 
 use crate::common::{
-    CpuInfo, DiskInfo, DisplayInfo, GpuInfo, HardwareSnapshot, MemoryInfo, NetworkInterfaceInfo,
-    PeripheralsInfo, PlatformInfo, PowerInfo, SensorsInfo, SystemInfo,
+    AcceleratorInfo, CpuInfo, DiskInfo, DiskIoStats, DisplayInfo, GpuInfo, HardwareSnapshot, MemoryInfo,
+    NetworkConfigInfo, NetworkInterfaceInfo, PeripheralsInfo, PlatformInfo, PowerInfo,
+    RuntimeEnvironmentInfo, SecurityInfo, SensorsInfo, SystemInfo,
 };
 use crate::error::HwInfoError;
 use crate::ext::PlatformExt;
@@ -82,6 +83,12 @@ impl HwInfo {
         Ok(crate::disks())
     }
 
+    /// Returns cumulative block-device I/O throughput and latency counters.
+    pub fn disk_io(sys: System) -> Result<Vec<DiskIoStats>, JsError> {
+        authorize_hwinfo_access(&sys, "diskIo").map_err(JsError::from)?;
+        Ok(crate::disk_io())
+    }
+
     /// Returns detected graphics adapters.
     pub fn gpus(sys: System) -> Result<Vec<GpuInfo>, JsError> {
         authorize_hwinfo_access(&sys, "gpus").map_err(JsError::from)?;
@@ -100,13 +107,19 @@ impl HwInfo {
         Ok(crate::network())
     }
 
+    /// Returns host Layer-3 routing, default gateways, DNS resolvers, and Wi-Fi links.
+    pub fn network_config(sys: System) -> Result<NetworkConfigInfo, JsError> {
+        authorize_hwinfo_access(&sys, "networkConfig").map_err(JsError::from)?;
+        Ok(crate::network_config())
+    }
+
     /// Returns power source and battery telemetry.
     pub fn power(sys: System) -> Result<PowerInfo, JsError> {
         authorize_hwinfo_access(&sys, "power").map_err(JsError::from)?;
         Ok(crate::power())
     }
 
-    /// Returns thermal, fan, and electrical hardware sensors.
+    /// Returns thermal, fan, electrical, and motion/environmental hardware sensors.
     pub fn sensors(sys: System) -> Result<SensorsInfo, JsError> {
         authorize_hwinfo_access(&sys, "sensors").map_err(JsError::from)?;
         Ok(crate::sensors())
@@ -116,6 +129,24 @@ impl HwInfo {
     pub fn peripherals(sys: System) -> Result<PeripheralsInfo, JsError> {
         authorize_hwinfo_access(&sys, "peripherals").map_err(JsError::from)?;
         Ok(crate::peripherals())
+    }
+
+    /// Returns platform security, TPM, Secure Boot, disk encryption, and integrity posture.
+    pub fn security(sys: System) -> Result<SecurityInfo, JsError> {
+        authorize_hwinfo_access(&sys, "security").map_err(JsError::from)?;
+        Ok(crate::security())
+    }
+
+    /// Returns detected AI, NPU, Neural Engine, and GPU compute accelerators.
+    pub fn accelerators(sys: System) -> Result<Vec<AcceleratorInfo>, JsError> {
+        authorize_hwinfo_access(&sys, "accelerators").map_err(JsError::from)?;
+        Ok(crate::accelerators())
+    }
+
+    /// Returns host runtime environment, localization, thermal throttling, process RSS, and quotas.
+    pub fn runtime_env(sys: System) -> Result<RuntimeEnvironmentInfo, JsError> {
+        authorize_hwinfo_access(&sys, "runtimeEnv").map_err(JsError::from)?;
+        Ok(crate::runtime_env())
     }
 
     /// Returns the active platform-discriminated native extension payload (`{ platform, data }`).

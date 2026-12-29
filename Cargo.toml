@@ -1,10 +1,10 @@
 [package]
 name = "nsh-hwinfo"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.97"
 license = "Apache-2.0"
-description = "Cross-platform hardware and target device information module for Native Shell"
+description = "Cross-platform hardware and target device information module for Native Shell (backed by hwif)"
 homepage = "https://github.com/honsunrise/nsh-hwinfo"
 repository = "https://github.com/honsunrise/nsh-hwinfo"
 keywords = ["nsh", "nshm", "hardware", "sysinfo", "telemetry"]
@@ -25,28 +25,12 @@ include = [
 
 [features]
 default = ["nsh"]
-nsh = ["dep:nsh-core"]
+nsh = ["dep:nsh-core", "hwif/nsh"]
 
 [dependencies]
+hwif = "0.1.0"
 nsh-core = { version = "0.11.1", default-features = false, optional = true }
 serde = { version = "1", features = ["derive"] }
-
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
-  "Win32_Foundation",
-  "Win32_Graphics_Gdi",
-  "Win32_Storage_FileSystem",
-  "Win32_System_Diagnostics_Debug",
-  "Win32_System_Power",
-  "Win32_System_Registry",
-  "Win32_System_SystemInformation",
-  "Win32_System_SystemServices",
-  "Win32_System_Threading",
-  "Win32_System_WindowsProgramming",
-] }
 
 [dev-dependencies]
 serde_json = "1"
@@ -59,4 +43,4 @@ nsh-testing = { version = "0.11.1", features = ["bundle"] }
 
 [lints.rust]
 missing_docs = "warn"
-unsafe_op_in_unsafe_fn = "deny"
+unsafe_code = "forbid"

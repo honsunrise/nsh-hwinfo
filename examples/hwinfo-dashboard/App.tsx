@@ -158,6 +158,43 @@ function OverviewTab(props: { snap: HardwareSnapshot }) {
         </View>
         <View class="min-w-[260px] flex-1">
           <SectionCard
+            title="Security & Runtime"
+            subtitle="Trust root, boot posture, and process environment"
+            badge={s.security.tpmPresent ? `TPM ${s.security.tpmVersion ?? ""}`.trim() : "Posture"}
+            badgeTone={s.security.secureBoot ? "good" : "neutral"}
+          >
+            <KeyValueRow
+              label="UEFI / Secure Boot"
+              value={`${formatOptional(s.security.uefiBoot)} / ${formatOptional(s.security.secureBoot)}`}
+            />
+            <KeyValueRow
+              label="Integrity / Encryption"
+              value={`${formatOptional(s.security.platformIntegrity)} · ${formatOptional(s.security.diskEncryption)}`}
+            />
+            <KeyValueRow
+              label="Timezone / Locale"
+              value={`${formatOptional(s.runtimeEnv.timezone)} · ${formatOptional(s.runtimeEnv.locale)}`}
+            />
+            <KeyValueRow
+              label="Process RSS / FD Limit"
+              value={`${s.runtimeEnv.processRssBytes ? formatBytes(s.runtimeEnv.processRssBytes) : "N/A"} / ${formatOptional(s.runtimeEnv.processOpenFilesLimit)}`}
+            />
+            {s.runtimeEnv.cgroupLimits ? (
+              <KeyValueRow
+                label="Cgroup Quota (CPU / Mem)"
+                value={`${formatOptional(s.runtimeEnv.cgroupLimits.cpuQuotaCores, " cores")} / ${s.runtimeEnv.cgroupLimits.memoryMaxBytes ? formatBytes(s.runtimeEnv.cgroupLimits.memoryMaxBytes) : "unlimited"}`}
+              />
+            ) : null}
+            {s.runtimeEnv.pressure ? (
+              <KeyValueRow
+                label="PSI avg10 (CPU / Mem / IO)"
+                value={`${formatPercent(s.runtimeEnv.pressure.cpuSomeAvg10)} / ${formatPercent(s.runtimeEnv.pressure.memorySomeAvg10)} / ${formatPercent(s.runtimeEnv.pressure.ioSomeAvg10)}`}
+              />
+            ) : null}
+          </SectionCard>
+        </View>
+        <View class="min-w-[260px] flex-1">
+          <SectionCard
             title="Active Subsystems"
             subtitle={`NSH host runtime: ${platform.os} (${platform.desktop ? "desktop" : "mobile/web"})`}
             badge={`${s.platform.subsystems.length} modules`}
@@ -345,17 +382,55 @@ function StorageGpuTab(props: { snap: HardwareSnapshot; filter: string }) {
         ) : (
           displays.map((disp) => (
             <View class="rounded-lg border border-border/60 bg-secondary/30 p-3 gap-1">
-              <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-xs font-semibold text-foreground">{disp.name}</Text>
-                {disp.primary ? <Badge label="Primary" tone="good" /> : null}
+              <View class="flex-row flex-wrap items-center justify-between gap-2">
+                <Text class="text-xs font-semibold text-foreground">
+                  {disp.model ? `${disp.name} · ${disp.model}` : disp.name}
+                </Text>
+                <View class="flex-row gap-1">
+                  {disp.primary ? <Badge label="Primary" tone="good" /> : null}
+                  {disp.hdrSupported ? <Badge label="HDR" tone="accent" /> : null}
+                  {disp.manufacturer ? <Badge label={disp.manufacturer} /> : null}
+                </View>
               </View>
               <Text class="text-[11px] text-muted-foreground">
-                {`Resolution: ${formatOptional(disp.widthPx)}x${formatOptional(disp.heightPx)} · Refresh: ${disp.refreshRateHz ? `${disp.refreshRateHz.toFixed(1)} Hz` : "N/A"} · Scale: ${disp.scaleFactor ? `${disp.scaleFactor.toFixed(2)}x` : "N/A"} · Depth: ${formatOptional(disp.bitDepth, "-bit")}`}
+                {`Resolution: ${formatOptional(disp.widthPx)}x${formatOptional(disp.heightPx)} · Refresh: ${disp.refreshRateHz ? `${disp.refreshRateHz.toFixed(1)} Hz` : "N/A"} · Scale: ${disp.scaleFactor ? `${disp.scaleFactor.toFixed(2)}x` : "N/A"} · DPI: ${disp.dpi ? disp.dpi.toFixed(0) : "N/A"} · Depth: ${formatOptional(disp.bitDepth, "-bit")}`}
               </Text>
             </View>
           ))
         )}
       </SectionCard>
+
+      <SectionCard title={`AI / NPU & Compute Accelerators (${props.snap.accelerators.length})`} badge="Accelerators">
+        {props.snap.accelerators.length === 0 ? (
+          <EmptyState message="No dedicated NPU or compute accelerators reported." />
+        ) : (
+          props.snap.accelerators.map((acc) => (
+            <View class="rounded-lg border border-border/60 bg-secondary/30 p-3 gap-1">
+              <View class="flex-row flex-wrap items-center justify-between gap-2">
+                <Text class="text-xs font-semibold text-foreground">{acc.name}</Text>
+                <View class="flex-row gap-1">
+                  <Badge label={acc.kind.toUpperCase()} tone="accent" />
+                  {acc.unifiedMemory ? <Badge label="Unified Mem" tone="good" /> : null}
+                </View>
+              </View>
+              <Text class="text-[11px] text-muted-foreground">
+                {`Vendor: ${acc.vendor ?? "N/A"} · Driver: ${acc.driver ?? "N/A"} · Backends: ${acc.computeBackends.join(", ") || "N/A"}`}
+              </Text>
+            </View>
+          ))
+        )}
+      </SectionCard>
+
+      {props.snap.diskIo.length > 0 ? (
+        <SectionCard title={`Block Disk I/O (${props.snap.diskIo.length})`} badge="I/O">
+          {props.snap.diskIo.slice(0, 8).map((io) => (
+            <KeyValueRow
+              label={io.device}
+              value={`R ${formatBytes(io.readBytes)} (${io.readsCompleted}) · W ${formatBytes(io.writeBytes)} (${io.writesCompleted})`}
+            />
+          ))}
+        </SectionCard>
+      ) : null}
     </View>
   );
 }
@@ -380,6 +455,27 @@ function NetworkBusTab(props: { snap: HardwareSnapshot; filter: string }) {
 
   return (
     <View class="gap-3">
+      <SectionCard title="Routing, DNS & Wireless" badge={props.snap.networkConfig.primaryInterface ?? "L3"}>
+        <KeyValueRow
+          label="Default Gateways"
+          value={props.snap.networkConfig.defaultGateways.join(", ") || "N/A"}
+        />
+        <KeyValueRow
+          label="DNS Resolvers"
+          value={props.snap.networkConfig.dnsServers.join(", ") || "N/A"}
+        />
+        <KeyValueRow
+          label="Search Domains"
+          value={props.snap.networkConfig.searchDomains.join(", ") || "N/A"}
+        />
+        {props.snap.networkConfig.wifiLinks.map((w) => (
+          <KeyValueRow
+            label={`Wi-Fi ${w.interface}`}
+            value={`Signal ${w.signalDbm != null ? `${w.signalDbm.toFixed(0)} dBm` : "N/A"} · Noise ${w.noiseDbm != null ? `${w.noiseDbm.toFixed(0)} dBm` : "N/A"}`}
+          />
+        ))}
+      </SectionCard>
+
       <SectionCard title={`Network Interfaces (${ifaces.length})`} badge="Network">
         {ifaces.length === 0 ? (
           <EmptyState message="No matching network interfaces." />
@@ -521,6 +617,14 @@ function PowerSensorsTab(props: { snap: HardwareSnapshot; filter: string }) {
           </View>
         )}
       </SectionCard>
+
+      {props.snap.sensors.motionAndEnv.length > 0 ? (
+        <SectionCard title={`Motion & Environmental Sensors (${props.snap.sensors.motionAndEnv.length})`} badge="IIO/NDK">
+          {props.snap.sensors.motionAndEnv.slice(0, 12).map((ms) => (
+            <KeyValueRow label={`[${ms.sensorType}] ${ms.name}`} value={ms.vendor ?? "hardware"} />
+          ))}
+        </SectionCard>
+      ) : null}
     </View>
   );
 }
