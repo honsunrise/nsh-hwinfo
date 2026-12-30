@@ -1,11 +1,10 @@
 [package]
 name = "nsh-hwinfo"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
-rust-version = "1.97"
+rust-version = "1.101"
 license = "Apache-2.0"
 description = "Cross-platform hardware and target device information module for Native Shell (backed by hwif)"
-homepage = "https://github.com/honsunrise/nsh-hwinfo"
 repository = "https://github.com/honsunrise/nsh-hwinfo"
 keywords = ["nsh", "nshm", "hardware", "sysinfo", "telemetry"]
 categories = ["hardware-support", "os"]
@@ -28,8 +27,8 @@ default = ["nsh"]
 nsh = ["dep:nsh-core", "hwif/nsh"]
 
 [dependencies]
-hwif = "0.1.0"
-nsh-core = { version = "0.11.1", default-features = false, optional = true }
+hwif = "0.1.1"
+nsh-core = { version = "0.12.0", default-features = false, optional = true }
 serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
@@ -37,9 +36,9 @@ serde_json = "1"
 tempfile = "3"
 
 [target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dev-dependencies]
-nsh-core = { version = "0.11.1", features = ["declarations"] }
-nsh-engine = { version = "0.11.1", default-features = false }
-nsh-testing = { version = "0.11.1", features = ["bundle"] }
+nsh-core = { version = "0.12.0", features = ["declarations"] }
+nsh-engine = { version = "0.12.0", default-features = false }
+nsh-testing = { version = "0.12.0", features = ["bundle"] }
 
 [lints.rust]
 missing_docs = "warn"

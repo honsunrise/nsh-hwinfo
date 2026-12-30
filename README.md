@@ -1,6 +1,6 @@
 # nsh-hwinfo
 
-Cross-platform hardware and target device information module (`nshm`) for [Native Shell](https://nsh.dev) (`0.11.1`), backed by the pure-Rust [`hwif`](https://github.com/honsunrise/hwif) crate.
+Cross-platform hardware and target device information module (`nshm`) for [Native Shell](https://nsh.dev) (`0.12.0`), backed by the pure-Rust [`hwif`](https://github.com/honsunrise/hwif) crate.
 
 For non-NSH pure-Rust applications, depend directly on [`hwif`](https://github.com/honsunrise/hwif).
 
@@ -63,7 +63,7 @@ if (ext.platform === "linux") {
 
 ## Development
 
-This repository uses [devenv](https://devenv.sh/) (native 2.x workflow) with pinned Rust `1.99.1`, nightly `rustfmt`, `taplo`, and Native Shell (`nsh 0.11.1`):
+This repository uses [devenv](https://devenv.sh/) (native 2.x workflow) with pinned Rust `1.99.1`, nightly `rustfmt`, `taplo`, and Native Shell (`nsh 0.12.0`):
 
 ```sh
 devenv shell -- taplo format --check

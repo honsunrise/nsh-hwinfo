@@ -1,6 +1,6 @@
 # nsh-hwinfo Examples
 
-Standalone cross-platform [Native Shell (NSH)](https://nsh.dev) (`0.11.1`) TSX example application demonstrating common and platform-specific hardware telemetry across Desktop (`macOS`, `Windows`, `Linux`), Mobile (`iOS`, `Android`), and `Web`.
+Standalone cross-platform [Native Shell (NSH)](https://nsh.dev) (`0.12.0`) TSX example application demonstrating common and platform-specific hardware telemetry across Desktop (`macOS`, `Windows`, `Linux`), Mobile (`iOS`, `Android`), and `Web`.
 
 | Example | Features Demonstrated | Capabilities |
 | --- | --- | --- |
